@@ -350,7 +350,8 @@ function _sanitizeProjectForViewer(project, permission) {
         sanitized.recipes = sanitized.recipes.filter(recipe => {
             if (!recipe) return false;
             const recipePermission = runtime.checkPermission(permission, recipe, false, true);
-            return recipePermission?.show !== false;
+            // group mode returns the mask result (0 when not allowed), not a boolean
+            return !!recipePermission?.show;
         });
     }
     if (Array.isArray(sanitized.scripts) && runtime.scriptsMgr?.isAuthorised) {
@@ -435,7 +436,7 @@ function _getReferencedRecipeIds(hmi, permission) {
             }
             if (typeof runtime.checkPermission === 'function') {
                 const itemPermission = runtime.checkPermission(permission, item.property, false, true);
-                if (itemPermission?.show === false) {
+                if (!itemPermission?.show) {
                     continue;
                 }
             }
