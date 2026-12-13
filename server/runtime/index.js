@@ -85,7 +85,9 @@ function isSocketAdminAuthorized(socket) {
     if (!settings || !settings.secureEnabled) {
         return true;
     }
-    return !!(socket && socket.isAuthenticated && api?.authJwt?.haveAdminPermission(socket.userGroups));
+    // same permission as the REST api: in role mode only the built-in admin,
+    // a legacy groups value (e.g. 255) left on a role user is not admin
+    return !!(socket && socket.isAuthenticated && api?.authJwt?.haveAdminPermission(getSocketPermission(socket)));
 }
 
 function init(_io, _api, _settings, _log, eventsMain) {

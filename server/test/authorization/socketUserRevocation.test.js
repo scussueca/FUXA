@@ -34,6 +34,8 @@ function loadBrowserClient() {
 const usersMap = new Map();
 let userChangeListener = null;
 const calls = { setDeviceValue: [] };
+/** settings object kept by the runtime: tests may toggle userRole */
+const runtimeSettings = { secureEnabled: true };
 
 function setUser(username, groups) {
     usersMap.set(username, { groups, info: {} });
@@ -85,7 +87,7 @@ function registerRuntime(io) {
             getGuestToken: () => jwt.sign({ id: 'guest', groups: 0 }, SECRET, { expiresIn: '1m' }),
             haveAdminPermission: (permission) => [-1, 255].includes(permission)
         }
-    }, { secureEnabled: true }, { info() {}, warn() {}, error() {} }, new EventEmitter());
+    }, runtimeSettings, { info() {}, warn() {}, error() {} }, new EventEmitter());
 }
 
 describe('Socket.IO permission follows the current user (GHSA-jv39)', () => {
@@ -205,6 +207,23 @@ describe('Socket.IO permission follows the current user (GHSA-jv39)', () => {
         const client = await session(tokenOf('other', ADMIN));
         removeUser('tempadmin');
         assert.equal(await adminReplies(client), true);
+    });
+
+    it('in role mode does not treat a legacy groups value as admin (GHSA-v489)', async () => {
+        runtimeSettings.userRole = true;
+        try {
+            usersMap.set('legacy255', { groups: 255, info: { roles: [] } });
+            usersMap.set('legacyminus1', { groups: ADMIN, info: { roles: [] } });
+            usersMap.set('admin', { groups: ADMIN, info: {} });
+            for (const id of ['legacy255', 'legacyminus1']) {
+                const client = await session(tokenOf(id, 255));
+                assert.equal(await adminReplies(client), false, id);
+            }
+            const admin = await session(tokenOf('admin', ADMIN));
+            assert.equal(await adminReplies(admin), true);
+        } finally {
+            delete runtimeSettings.userRole;
+        }
     });
 
     it('refuses a refresh token as socket access token', async () => {
