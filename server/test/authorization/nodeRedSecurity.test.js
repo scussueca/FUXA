@@ -1,13 +1,17 @@
 'use strict';
 
 const http = require('http');
+const net = require('net');
+const url = require('url');
 const express = require('express');
 const jwt = require('jsonwebtoken');
 
 const authJwt = require('../../api/jwt-helper');
 const {
     createNodeRedAuthMiddleware,
-    isAuthorizedNodeRedWebSocket
+    isAuthorizedNodeRedWebSocket,
+    isNodeRedUpgradePath,
+    installNodeRedWebSocketAuth
 } = require('../../integrations/node-red');
 
 const SECRET = 'node-red-security-test-secret';
@@ -265,6 +269,66 @@ describe('Node-RED secure mode authorization', () => {
         expect(isAuthorizedNodeRedWebSocket(guestRequest, {
             settings: { secureEnabled: true, nodeRedAuthMode: 'secure' }, authJwt
         })).to.equal(true);
+    });
+
+    it('treats targets that either URL parser maps under /nodered as Node-RED upgrades', () => {
+        expect(isNodeRedUpgradePath('/nodered/comms')).to.equal(true);
+        expect(isNodeRedUpgradePath('/nodered/comms?token=x')).to.equal(true);
+        // url.parse() turns the backslash into "/", WHATWG URL does not.
+        expect(isNodeRedUpgradePath('ab://x/nodered\\comms')).to.equal(true);
+        expect(isNodeRedUpgradePath('/nodered\\comms')).to.equal(true);
+        // Absolute-form and unparsable targets fail closed.
+        expect(isNodeRedUpgradePath('http://x/nodered/comms')).to.equal(true);
+        expect(isNodeRedUpgradePath('http://[')).to.equal(true);
+
+        expect(isNodeRedUpgradePath('/socket.io/?EIO=4&transport=websocket')).to.equal(false);
+        expect(isNodeRedUpgradePath('/dashboard/comms')).to.equal(false);
+        expect(isNodeRedUpgradePath('/noderedx/comms')).to.equal(false);
+    });
+
+    it('rejects parser-differential Node-RED WebSocket targets without credentials', () => {
+        const settings = { secureEnabled: true, nodeRedAuthMode: 'secure' };
+        for (const target of ['ab://x/nodered\\comms', '/nodered\\comms', 'http://[']) {
+            expect(isAuthorizedNodeRedWebSocket({ url: target, headers: {} }, { settings, authJwt }),
+                target).to.equal(false);
+        }
+    });
+
+    it('blocks the upgrade before a Node-RED style listener can accept it', async () => {
+        const server = http.createServer();
+        installNodeRedWebSocketAuth(server, {
+            settings: { secureEnabled: true, nodeRedAuthMode: 'secure' }, authJwt
+        });
+        // Stand-in for Node-RED's comms listener: it matches with url.parse().
+        server.on('upgrade', (request, socket) => {
+            if (socket.destroyed) return;
+            if (url.parse(request.url).pathname === '/nodered/comms') {
+                socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+            } else {
+                socket.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n');
+            }
+        });
+        await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+        const port = server.address().port;
+
+        const upgrade = (target) => new Promise((resolve, reject) => {
+            const socket = net.connect(port, '127.0.0.1', () => {
+                socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\n` +
+                    'Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n' +
+                    'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n');
+            });
+            let data = '';
+            socket.on('data', chunk => { data += chunk.toString('latin1'); });
+            socket.on('close', () => resolve(data.split('\r\n')[0]));
+            socket.on('error', reject);
+        });
+
+        try {
+            expect(await upgrade('/nodered/comms')).to.contain('401');
+            expect(await upgrade('ab://x/nodered\\comms')).to.contain('401');
+        } finally {
+            await new Promise(resolve => server.close(resolve));
+        }
     });
 
     it('preserves Node-RED WebSocket access in legacy-open mode', () => {
