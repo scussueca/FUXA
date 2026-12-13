@@ -46,6 +46,41 @@ function isSocketWriteAuthorized(socket) {
     return !!(socket && socket.isAuthenticated);
 }
 
+/**
+ * Set the socket permission from the current user (users cache), as the REST api does:
+ * called once at the connection and at the user change, never on the socket events.
+ * A removed user becomes guest.
+ * @param {*} socket
+ */
+function applySocketUser(socket) {
+    const user = users.getUserCache(socket.userId);
+    if (user) {
+        socket.userGroups = user.groups;
+    } else {
+        socket.userId = 'guest';
+        socket.userGroups = ['guest'];
+        socket.isAuthenticated = false;
+    }
+    // tag read filter recomputed at the next broadcast with the new permission
+    socket.tagsReadFilter = null;
+}
+
+/**
+ * Update the open sockets of the changed or removed user
+ * @param {*} username
+ */
+function onUserChange(username) {
+    if (!io || !settings?.secureEnabled || !username) {
+        return;
+    }
+    io.sockets.sockets.forEach((socket) => {
+        if (socket.isAuthenticated && socket.userId === username) {
+            applySocketUser(socket);
+            logger.info(`socket.io client ${socket.id}: permission updated for changed user '${username}'`);
+        }
+    });
+}
+
 function isSocketAdminAuthorized(socket) {
     if (!settings || !settings.secureEnabled) {
         return true;
@@ -106,6 +141,8 @@ function init(_io, _api, _settings, _log, eventsMain) {
         logger.error('runtime.failed-to-init apiKeys: ' + err);
     });
 
+    // a changed or removed user takes effect also on its open sockets
+    users.onUserChange(onUserChange);
     users.init(settings, logger).then(result => {
         logger.info('runtime init users successful!', true);
         events.emit('init-users-ok');
@@ -147,9 +184,16 @@ function init(_io, _api, _settings, _log, eventsMain) {
         if (settings.secureEnabled) {
             try {
                 const decoded = jwt.verify(token, api.authJwt.secretCode);
+                if (decoded.type === 'refresh') {
+                    throw new Error('refresh token not accepted as access token');
+                }
                 socket.userId = decoded.id;
                 socket.userGroups = decoded.groups;
                 socket.isAuthenticated = decoded.id && decoded.id !== 'guest';
+                if (socket.isAuthenticated) {
+                    // the groups of the user now, not the ones in the token (demoted or removed user)
+                    applySocketUser(socket);
+                }
                 if (!settings.secureOnlyEditor) {
                     logger.info(`Client connected with ${socket.isAuthenticated ? 'authenticated token' : 'guest access'}`);
                 }
