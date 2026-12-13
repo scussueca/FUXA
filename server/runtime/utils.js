@@ -307,6 +307,15 @@ var utils = module.exports = {
         return chunks;
     },
 
+    /**
+     * Maximum number of DAQ values a single history query may load in memory
+     * (settings.daqMaxPoints, default 2,000,000)
+     */
+    getDaqMaxPoints: (settings) => {
+        const value = Number(settings && settings.daqMaxPoints);
+        return Number.isInteger(value) && value > 0 ? value : 2000000;
+    },
+
     chunkTimeRange: (start, end, chunkSize) => {
         const chunks = [];
         let currentStart = start;

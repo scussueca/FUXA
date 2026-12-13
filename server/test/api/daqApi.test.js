@@ -29,12 +29,13 @@ describe('DAQ REST API history limits', () => {
     let server;
     let calls;
     let currentValueCalls;
+    let runtime;
 
     beforeEach(async () => {
         calls = [];
         currentValueCalls = [];
         const app = express();
-        const runtime = {
+        runtime = {
             project: {},
             daqStorage: {
                 async getNodeValues(sid, from, to) {
@@ -109,6 +110,29 @@ describe('DAQ REST API history limits', () => {
             { sid: 'tag-a', from: 1000, to: 1000 + SIX_HOURS },
             { sid: 'tag-a', from: 1001 + SIX_HOURS, to: 1000 + SIX_HOURS + 100 }
         ]]);
+    });
+
+    it('refuses history queries that exceed the maximum number of values', async () => {
+        runtime.settings = { daqMaxPoints: 3 };
+        runtime.daqStorage.getNodeValues = async (sid, from, to) => {
+            calls.push([sid, from, to]);
+            return [{ dt: from }, { dt: to }];
+        };
+        const response = await request(server, { sids: ['tag-a'], from: 1000, to: 1000 + SIX_HOURS * 3 });
+
+        assert.equal(response.statusCode, 400);
+        assert.equal(response.body.error, 'too_many_points');
+        assert.match(response.body.message, /maximum of 3 values/);
+        // stops reading as soon as the limit is exceeded
+        assert.equal(calls.length, 2);
+    });
+
+    it('returns history queries within the maximum number of values', async () => {
+        runtime.settings = { daqMaxPoints: 2 };
+        const response = await request(server, { sids: ['tag-a', 'tag-b'], from: 1000, to: 2000 });
+
+        assert.equal(response.statusCode, 200);
+        assert.equal(response.body.length, 2);
     });
 
     it('preserves current-value queries without reading history', async () => {

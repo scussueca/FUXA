@@ -317,16 +317,67 @@ function init(_io, _api, _settings, _log, eventsMain) {
                         });
                         return;
                     }
-                    const timeChunks = utils.chunkTimeRange(msg.from, msg.to, msg.chunked ? TIME_CHUNK_SIZE : 0);
+                    const readTag = (sid, from, to) => unauthorizedSids?.has(sid) ? Promise.resolve([]) : daqstorage.getNodeValues(sid, from, to);
+                    if (!msg.chunked) {
+                        // Single result: read one tag and one 7-day chunk at a time and stop once
+                        // the values held in memory exceed the limit, instead of loading the whole
+                        // range of all tags at once
+                        const SINGLE_READ_CHUNK_SIZE = 7 * 24 * 60 * 60 * 1000;
+                        const readChunks = utils.chunkTimeRange(msg.from, msg.to, SINGLE_READ_CHUNK_SIZE);
+                        const maxPoints = utils.getDaqMaxPoints(settings);
+                        const processSingle = async () => {
+                            try {
+                                const values = [];
+                                let points = 0;
+                                for (const sid of msg.sids) {
+                                    let tagValues = null;
+                                    for (let chunkIndex = 0; chunkIndex < readChunks.length; chunkIndex++) {
+                                        const chunk = readChunks[chunkIndex];
+                                        // Storage ranges are inclusive: advance later chunks by 1 ms
+                                        // so samples on a boundary are not returned twice
+                                        const chunkValues = await readTag(sid, chunkIndex ? chunk.start + 1 : chunk.start, chunk.end);
+                                        points += chunkValues?.length || 0;
+                                        if (points > maxPoints) {
+                                            socket.emit(Events.IoEventTypes.DAQ_ERROR, {
+                                                gid: msg.gid,
+                                                error: `DAQ query exceeds the maximum of ${maxPoints} values, reduce the time range or the number of tags`
+                                            });
+                                            return;
+                                        }
+                                        if (readChunks.length === 1) {
+                                            tagValues = chunkValues;
+                                        } else {
+                                            tagValues = tagValues || [];
+                                            for (const value of Array.isArray(chunkValues) ? chunkValues : []) {
+                                                tagValues.push(value);
+                                            }
+                                        }
+                                    }
+                                    values.push(tagValues);
+                                }
+                                const daqResult = {
+                                    gid: msg.gid,
+                                    result: values,
+                                    chunk: { index: 1, of: 1 }
+                                };
+                                if (unauthorizedSids) {
+                                    daqResult.unauthorized = { read: Array.from(unauthorizedSids) };
+                                }
+                                socket.emit(Events.IoEventTypes.DAQ_RESULT, daqResult);
+                            } catch (error) {
+                                logger.error(`${Events.IoEventTypes.DAQ_QUERY}: ${error.stack || error}`);
+                                socket.emit(Events.IoEventTypes.DAQ_ERROR, { gid: msg.gid, error });
+                            }
+                        };
+                        processSingle();
+                        return;
+                    }
+                    const timeChunks = utils.chunkTimeRange(msg.from, msg.to, TIME_CHUNK_SIZE);
                     const processChunks = async () => {
                         var counter = 1;
                         for (const chunk of timeChunks) {
                             try {
-                                var dbfncs = [];
-                                for (let i = 0; i < msg.sids.length; i++) {
-                                    dbfncs.push(unauthorizedSids?.has(msg.sids[i]) ? Promise.resolve([]) : daqstorage.getNodeValues(msg.sids[i], chunk.start, chunk.end));
-                                }
-                                const values = await Promise.all(dbfncs);
+                                const values = await Promise.all(msg.sids.map(sid => readTag(sid, chunk.start, chunk.end)));
                                 const daqResult = {
                                     gid: msg.gid,
                                     result: values,
