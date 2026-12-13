@@ -33,6 +33,14 @@ var apiApp;
 var server;
 var runtime;
 
+// Express routing is case-insensitive and ignores a trailing slash, so the
+// auth limiter must normalize the path the same way: otherwise /API/SIGNIN or
+// /api/signin/ reach the sign-in handler without being counted.
+const AUTH_LIMITED_PATHS = new Set(['/api/signin', '/api/refresh']);
+function isAuthLimitedPath(reqPath) {
+    return AUTH_LIMITED_PATHS.has(String(reqPath || '').toLowerCase().replace(/\/+$/, ''));
+}
+
 function init(_server, _runtime) {
     server = _server;
     runtime = _runtime;
@@ -55,7 +63,7 @@ function init(_server, _runtime) {
             const authLimiter = rateLimit({
                 windowMs: runtime.settings.authRateLimitWindowMs || 5 * 60 * 1000,
                 max: runtime.settings.authRateLimitMax || 100,
-                skip: (req) => req.path !== '/api/signin' && req.path !== '/api/refresh'
+                skip: (req) => !isAuthLimitedPath(req.path)
             });
 
             const limiter = rateLimit({
@@ -394,5 +402,6 @@ module.exports = {
     get server() { return server; },
     get authJwt() { return authJwt; },
     _getPublicSettings: getPublicSettings,
-    _getSanitizedSettings: getSanitizedSettings
+    _getSanitizedSettings: getSanitizedSettings,
+    _isAuthLimitedPath: isAuthLimitedPath
 };
